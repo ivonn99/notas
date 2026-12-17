@@ -5,7 +5,7 @@ export const notificacionesApi = {
   list: async () => {
     const meta = await getSupabaseAuthMeta()
     const items = []
-    let allowedNoteIds = null
+    let rutaIdsVendedor = null
     if (!meta.isSuperuser && meta.rol === 'VENDEDOR') {
       if (meta.usuarioId == null) throw new Error('Falta user_metadata.usuarioId')
       const { data: ur, error: urErr } = await supabase
@@ -17,22 +17,22 @@ export const notificacionesApi = {
       if (rutaIds.length === 0) {
         return { ok: true, items: [] }
       }
-      const { data: notas, error: notasErr } = await supabase
-        .from('notas_credito')
-        .select('id')
-        .in('ruta_id', rutaIds)
-      if (notasErr) throw new Error(notasErr.message || 'No se pudieron cargar notas del vendedor')
-      allowedNoteIds = new Set((notas || []).map((n) => n.id))
+      rutaIdsVendedor = rutaIds
     }
-    const { data: aclaraciones, error: aErr } = await supabase
+    let aclQuery = supabase
       .from('aclaraciones')
-      .select('id, created_at, comentario, nota_id, notas_credito:nota_id(serie_folio)')
+      .select(
+        rutaIdsVendedor
+          ? 'id, created_at, comentario, nota_id, notas_credito:nota_id!inner(serie_folio, ruta_id)'
+          : 'id, created_at, comentario, nota_id, notas_credito:nota_id(serie_folio)',
+      )
       .eq('leida', false)
+    if (rutaIdsVendedor) aclQuery = aclQuery.in('notas_credito.ruta_id', rutaIdsVendedor)
+    const { data: aclaraciones, error: aErr } = await aclQuery
       .order('created_at', { ascending: false })
       .limit(100)
     if (aErr) throw new Error(aErr.message || 'No se pudieron cargar aclaraciones')
     for (const a of aclaraciones || []) {
-      if (allowedNoteIds && !allowedNoteIds.has(a.nota_id)) continue
       items.push({
         tipo: 'ACLARACION',
         id: a.id,
@@ -65,10 +65,37 @@ export const notificacionesApi = {
     return { ok: true, items: items.slice(0, 150) }
   },
   resumen: async () => {
-    const data = await notificacionesApi.list()
-    const aclaraciones = data.items.filter((x) => x.tipo === 'ACLARACION').length
-    const alertas = data.items.filter((x) => x.tipo === 'ALERTA').length
-    return { ok: true, counts: { aclaraciones, alertas, total: aclaraciones + alertas } }
+    const meta = await getSupabaseAuthMeta()
+    let aclCount = supabase
+      .from('aclaraciones')
+      .select(
+        !meta.isSuperuser && meta.rol === 'VENDEDOR' ? 'id, notas_credito:nota_id!inner(ruta_id)' : 'id',
+        { count: 'exact', head: true },
+      )
+      .eq('leida', false)
+    if (!meta.isSuperuser && meta.rol === 'VENDEDOR') {
+      if (meta.usuarioId == null) throw new Error('Falta user_metadata.usuarioId')
+      const { data: ur, error: urErr } = await supabase
+        .from('usuario_rutas')
+        .select('ruta_id')
+        .eq('usuario_id', meta.usuarioId)
+      if (urErr) throw new Error(urErr.message || 'No se pudieron cargar rutas')
+      const rutaIds = (ur || []).map((r) => r.ruta_id).filter((v) => v != null)
+      if (rutaIds.length === 0) return { ok: true, counts: { aclaraciones: 0, alertas: 0, total: 0 } }
+      aclCount = aclCount.in('notas_credito.ruta_id', rutaIds)
+    }
+    const { count: aclaraciones, error: aErr } = await aclCount
+    if (aErr) throw new Error(aErr.message || 'No se pudo contar aclaraciones')
+    let alertas = 0
+    if (canCredito(meta)) {
+      const { count, error } = await supabase
+        .from('alertas')
+        .select('id', { count: 'exact', head: true })
+        .eq('leida', false)
+      if (error) throw new Error(error.message || 'No se pudo contar alertas')
+      alertas = count ?? 0
+    }
+    return { ok: true, counts: { aclaraciones: aclaraciones ?? 0, alertas, total: (aclaraciones ?? 0) + alertas } }
   },
   marcarTodas: async () => {
     const data = await notificacionesApi.list()

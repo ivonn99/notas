@@ -2,7 +2,7 @@ import { create } from 'zustand'
 import { alertasApi } from '../services/alertasApi.js'
 import { notificacionesApi } from '../services/notificacionesApi.js'
 
-const POLL_MS = 30000
+const POLL_MS = 60000
 
 let pollTimer = null
 let pollRefs = 0
@@ -81,6 +81,7 @@ export const useNotificationsStore = create((set, get) => ({
     // Primer refresh inmediato para no esperar la primera ventana.
     void get().loadResumen()
     pollTimer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return
       void get().loadResumen()
     }, POLL_MS)
   },
